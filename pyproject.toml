@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mnemopay"
-version = "1.3.1"
-description = "Memory + Wallet for AI Agents. Give any agent persistent memory and micropayment capabilities."
+version = "1.3.2"
+description = "Governance and audit for AI agents: policy engine, risk taxonomy, action ledger and a tamper-evident audit chain that verifies across runtimes, plus governed memory and payment rails. Python mirror of @mnemopay/sdk."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.9"
 authors = [
     {name = "Jeremiah Omiagbo", email = "jeremiah@getbizsuite.com"},
 ]
-keywords = ["ai", "agents", "memory", "payments", "agent-credit-score", "behavioral-finance", "anomaly-detection"]
+keywords = ["ai-agents", "agent-governance", "policy-enforcement", "audit-trail", "audit-chain", "agent-payments", "agent-memory", "anomaly-detection", "agent-reputation"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
@@ -28,9 +28,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://getbizsuite.com/mnemopay"
+Homepage = "https://mnemopay.com"
 Repository = "https://github.com/mnemopay/mnemopay-python"
-Documentation = "https://getbizsuite.com/mnemopay"
+Documentation = "https://github.com/mnemopay/mnemopay-python#readme"
 
 [project.optional-dependencies]
 dev = [

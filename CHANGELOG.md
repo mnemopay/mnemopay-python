@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 - package metadata
+
+Changed:
+- PyPI summary, keywords and project URLs now describe what the package is: governance and audit for AI agents (policy engine, risk taxonomy, action ledger, cross-runtime verifiable audit chain) with governed memory and payment rails. The old "Memory + Wallet" summary predated the governance modules. No code changes.
+
 ## 1.3.1 - Lightning rail verifies TLS (security)
 
 Security:

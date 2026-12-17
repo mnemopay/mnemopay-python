@@ -36,7 +36,7 @@ pip install "mnemopay[stripe]"        # + StripeRail (peer-loaded `stripe>=12.0`
 - **Commerce**: autonomous shopping engine with mandates + escrow
 - **Circuit Breaker**: AIMD rate limiting, anti-gaming, PSI drift detection
 - **Stdlib core**: zero required dependencies — peer-deps only when you opt in (e.g. `stripe`)
-- **Python 3.9+**: full type hints, dataclasses, sync API (matches the rest of the SDK)
+- **Python 3.10+**: full type hints, dataclasses, sync API (matches the rest of the SDK)
 
 ## Modules
 

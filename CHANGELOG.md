@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3 - Python 3.10+
+
+Changed:
+- Minimum Python is now 3.10 (`requires-python = ">=3.10"`). Python 3.9 reached end of life in October 2025 and is no longer tested in CI. No code changes.
+
 ## 1.3.2 - package metadata
 
 Changed:

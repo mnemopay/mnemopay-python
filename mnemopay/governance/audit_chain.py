@@ -28,6 +28,8 @@ tamper-evidence against whoever holds the file. Ed25519 needs the optional
 from __future__ import annotations
 
 import base64
+import copy
+import math
 import hashlib
 import json
 import os
@@ -134,6 +136,10 @@ def _js_number(value: Union[int, float]) -> str:
     return sign + digits[0] + "." + digits[1:] + "e" + e_str
 
 
+def _utf16_sort_key(k: str) -> bytes:
+    return k.encode("utf-16-be", "surrogatepass")
+
+
 def canonicalize(value: Any) -> str:
     """Canonical serialization (alphabetical keys, no whitespace).
 
@@ -152,7 +158,9 @@ def canonicalize(value: Any) -> str:
     if isinstance(value, list):
         return "[" + ",".join(canonicalize(x) for x in value) + "]"
     if isinstance(value, dict):
-        keys = sorted(value.keys())
+        # JS sorts object keys by UTF-16 code unit, Python by code point; they
+        # differ for astral characters vs U+E000-U+FFFF. Match JS.
+        keys = sorted(value.keys(), key=_utf16_sort_key)
         return (
             "{"
             + ",".join(
@@ -294,7 +302,7 @@ def _verify(did: Any, signature_b64: Any, payload: str, public_key_hex: Any) -> 
         return False
     if not public_key_matches_did(did, public_key_hex):
         return False
-    serialization, ed25519 = _crypto()
+    serialization, ed25519 = _crypto()  # ImportError handled by verify_bundle
     try:
         pub = serialization.load_der_public_key(bytes.fromhex(public_key_hex))
         if not isinstance(pub, ed25519.Ed25519PublicKey):
@@ -446,21 +454,26 @@ class AuditChain:
         payload: Dict[str, Any],
         parent_id: Optional[str] = None,
     ) -> ChainEvent:
+        # Deep-copy the payload so later mutation of the caller's object cannot
+        # change the record (or desync it from the cached leaf hash).
         draft = ChainEvent(
             id=str(uuid.uuid4()),
             sequence=self.next_sequence,
             occurred_at=_now_iso(),
             kind=kind,
-            payload=payload,
+            payload=copy.deepcopy(payload),
             parent_id=parent_id,
         )
-        self.next_sequence += 1
 
         if self.signer:
             # The signer sees the canonical event WITHOUT a signature field.
             draft.signature = self.signer(canonicalize(draft))
-        self._leaf_hashes.append(_leaf_hash(canonicalize(draft).encode("utf-8")))
+        leaf = _leaf_hash(canonicalize(draft).encode("utf-8"))
 
+        # Consume the sequence only once signing succeeded: a throwing signer
+        # used to leave a gap that made every later bundle fail verification.
+        self.next_sequence += 1
+        self._leaf_hashes.append(leaf)
         self._events.append(draft)
 
         if self.path:
@@ -574,10 +587,16 @@ def verify_bundle(
     what it does NOT prove. ``require_signatures`` defaults to False for
     back-compat; with it, unsigned bundles (including every v1 bundle) fail, and
     when ``verify_event_signature_fn`` is given every event must be signed.
-    ``trusted_signers`` entries are ``did:mp:`` DIDs or SPKI-DER hex public keys.
+    ``trusted_signers`` entries are ``did:mp:`` DIDs or SPKI-DER hex public keys;
+    passing it (even ``[]``) implies ``require_signatures=True``. A signed bundle
+    that cannot be checked because ``cryptography`` is missing fails with
+    ``crypto_unavailable``.
     """
     warnings: List[str] = []
     if isinstance(bundle, Mapping):
+        evs = bundle.get("events")
+        if not isinstance(evs, list) or not all(isinstance(e, Mapping) for e in evs):
+            return _fail("malformed_bundle", warnings)
         try:
             bundle = bundle_from_dict(bundle)
         except (KeyError, TypeError, AttributeError):
@@ -595,6 +614,9 @@ def verify_bundle(
 
     signed = False
     signer: Optional[str] = None
+    # Pinning a signer only makes sense if a signature is required; otherwise an
+    # attacker strips it (or relabels the bundle v1) and the pin is never checked.
+    require_signatures = bool(require_signatures) or trusted_signers is not None
 
     if bundle.version == 2:
         first = events[0].sequence if events else None
@@ -611,11 +633,14 @@ def verify_bundle(
 
         sig = bundle.signature
         if sig is not None:
-            if (
-                not isinstance(sig, Mapping)
-                or sig.get("alg") != "Ed25519"
-                or not _verify(sig.get("did"), sig.get("value"), bundle_signing_payload(bundle), sig.get("public_key"))
-            ):
+            if not isinstance(sig, Mapping) or sig.get("alg") != "Ed25519":
+                return _fail("bad_bundle_signature", warnings, fmt)
+            try:
+                sig_ok = _verify(sig.get("did"), sig.get("value"), bundle_signing_payload(bundle), sig.get("public_key"))
+            except ImportError:
+                # A signed bundle we cannot check is not a pass.
+                return _fail("crypto_unavailable", warnings, fmt)
+            if not sig_ok:
                 return _fail("bad_bundle_signature", warnings, fmt)
             if trusted_signers is not None:
                 pk = str(sig["public_key"]).lower()

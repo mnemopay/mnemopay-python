@@ -95,6 +95,10 @@ class ActionLedger:
     def audit_chain(self) -> AuditChain:
         return self.chain
 
+    # Every mutator emits the chain event FIRST and changes in-memory state only
+    # after the emit succeeded, so a failing chain (e.g. a signer error) leaves
+    # the action exactly as it was and the caller can retry.
+
     def begin(self, input_data: BeginActionInput) -> AgentActionRecord:
         rec = AgentActionRecord(
             id=str(uuid.uuid4()),
@@ -104,7 +108,6 @@ class ActionLedger:
             plan=input_data.plan,
             risk=input_data.risk,
         )
-        self._actions[rec.id] = rec
 
         payload = {
             "action_id": rec.id,
@@ -117,29 +120,22 @@ class ActionLedger:
             payload["risk"] = rec.risk
 
         self.chain.emit(f"{EVENT_PREFIX}begin", payload)
+        self._actions[rec.id] = rec
         return rec
 
     def update(self, action_id: str, patch: ActionUpdate) -> AgentActionRecord:
+        """Append usage. ``cost_usd`` must be finite and >= 0 and keep the running
+        total finite; ``None`` means no cost change."""
         rec = self._require_open(action_id, "update")
+        new_cost = rec.cost_usd
         if patch.cost_usd is not None:
             # NaN/negative/inf used to poison cost_usd permanently (nan + x = nan).
             c = patch.cost_usd
             if isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0:
                 raise ValueError(f"action-ledger: cost_usd must be a finite number >= 0 (got {c!r})")
-        if patch.tools_used:
-            rec.tools_used = _dedupe(rec.tools_used + patch.tools_used)
-        if patch.memories_used:
-            rec.memories_used = _dedupe(rec.memories_used + patch.memories_used)
-        if patch.files_accessed:
-            rec.files_accessed = _dedupe(rec.files_accessed + patch.files_accessed)
-        if patch.sites_visited:
-            rec.sites_visited = _dedupe(rec.sites_visited + patch.sites_visited)
-        if patch.cost_usd is not None:
-            rec.cost_usd += patch.cost_usd
-        if patch.plan:
-            rec.plan = patch.plan
-        if patch.rollback:
-            rec.rollback = patch.rollback
+            new_cost = rec.cost_usd + c
+            if not math.isfinite(new_cost):
+                raise ValueError(f"action-ledger: cost_usd running total would overflow ({rec.cost_usd} + {c})")
 
         payload: Dict[str, Any] = {"action_id": action_id}
         if patch.tools_used:
@@ -158,16 +154,30 @@ class ActionLedger:
             payload["rollback"] = patch.rollback
 
         self.chain.emit(f"{EVENT_PREFIX}update", payload)
+
+        if patch.tools_used:
+            rec.tools_used = _dedupe(rec.tools_used + patch.tools_used)
+        if patch.memories_used:
+            rec.memories_used = _dedupe(rec.memories_used + patch.memories_used)
+        if patch.files_accessed:
+            rec.files_accessed = _dedupe(rec.files_accessed + patch.files_accessed)
+        if patch.sites_visited:
+            rec.sites_visited = _dedupe(rec.sites_visited + patch.sites_visited)
+        rec.cost_usd = new_cost
+        if patch.plan:
+            rec.plan = patch.plan
+        if patch.rollback:
+            rec.rollback = patch.rollback
         return rec
 
     def await_approval(self, action_id: str, approval_id: str) -> AgentActionRecord:
         rec = self._require_open(action_id, "await_approval")
-        rec.status = "awaiting_approval"
-        rec.approvals.append(ActionApproval(approval_id=approval_id, status="pending"))
         self.chain.emit(
             f"{EVENT_PREFIX}approval.requested",
             {"action_id": action_id, "approval_id": approval_id},
         )
+        rec.status = "awaiting_approval"
+        rec.approvals.append(ActionApproval(approval_id=approval_id, status="pending"))
         return rec
 
     def resolve_approval(
@@ -177,14 +187,8 @@ class ActionLedger:
         status: Literal["approved", "rejected", "expired"],
         decided_by: Optional[str] = None,
     ) -> AgentActionRecord:
-        rec = self._require(action_id)
-        for ap in rec.approvals:
-            if ap.approval_id == approval_id:
-                ap.status = status
-                if decided_by:
-                    ap.decided_by = decided_by
-                break
-
+        """Record an approval decision. Refused once the action is terminal."""
+        rec = self._require_open(action_id, "resolve_approval")
         payload = {
             "action_id": action_id,
             "approval_id": approval_id,
@@ -194,12 +198,18 @@ class ActionLedger:
             payload["decided_by"] = decided_by
 
         self.chain.emit(f"{EVENT_PREFIX}approval.resolved", payload)
+        for ap in rec.approvals:
+            if ap.approval_id == approval_id:
+                ap.status = status
+                if decided_by:
+                    ap.decided_by = decided_by
+                break
         return rec
 
     def mark_executing(self, action_id: str) -> AgentActionRecord:
         rec = self._require_open(action_id, "mark_executing")
-        rec.status = "executing"
         self.chain.emit(f"{EVENT_PREFIX}executing", {"action_id": action_id})
+        rec.status = "executing"
         return rec
 
     def complete(self, action_id: str, result: Optional[str] = None) -> AgentActionRecord:
@@ -229,12 +239,6 @@ class ActionLedger:
             raise ValueError(
                 f'action-ledger: {action_id} is already in terminal status "{rec.status}"; cannot move to "{status}"'
             )
-        rec.status = status
-        if result is not None:
-            rec.result = result
-        if error is not None:
-            rec.error = error
-        rec.ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
         payload = {
             "action_id": action_id,
@@ -247,6 +251,12 @@ class ActionLedger:
             payload["error"] = error
 
         self.chain.emit(f"{EVENT_PREFIX}end", payload)
+        rec.status = status
+        if result is not None:
+            rec.result = result
+        if error is not None:
+            rec.error = error
+        rec.ended_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         return rec
 
     def get(self, action_id: str) -> Optional[AgentActionRecord]:

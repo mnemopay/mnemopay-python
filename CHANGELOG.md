@@ -7,7 +7,12 @@ Security:
   - New keyword `require_signatures` (default **off**, for back-compat): fails bundles without a valid
     bundle-level Ed25519 signature (so every legacy v1 bundle fails) and, with `verify_event_signature_fn`,
     any event that carries no signature (unsigned events used to be skipped silently).
-  - New keyword `trusted_signers` (`did:mp:` DIDs or SPKI hex keys) pins who signed.
+  - New keyword `trusted_signers` (`did:mp:` DIDs or SPKI hex keys) pins who signed and **implies
+    `require_signatures`** (even when `[]`), so a stripped signature, `"signature": null` or a v1 relabel
+    cannot bypass the pin.
+  - A signed bundle that cannot be checked because `cryptography` is missing returns
+    `ok: False, reason: "crypto_unavailable"` instead of raising `ImportError`. Malformed `events` (not a list,
+    non-object entries) return `malformed_bundle`.
   - Sequence contiguity is checked for every format, so a duplicated last event (which kept the v1 root
     unchanged) now fails with `sequence_not_contiguous`. Unknown versions fail closed.
   - The result now always carries `format`, `signed` and `warnings`; an unsigned bundle still returns
@@ -29,11 +34,22 @@ Added:
   one by this package; both verify here and in the TS test suite.
 
 Fixed:
-- `ActionLedger.update` rejects a `cost_usd` that is NaN, negative or infinite (`ValueError`); terminal
-  actions refuse further updates/transitions except a single `roll_back` of a completed or failed action.
-  Before, `complete()` then `fail()` silently flipped the status and NaN poisoned `cost_usd`.
+- `canonicalize()` sorts object keys by UTF-16 code unit, like JavaScript, instead of by code point. Keys
+  mixing astral characters (e.g. emoji) with U+E000-U+FFFF used to hash differently from the TS SDK
+  (`root_mismatch` across runtimes). **This changes the hash of any existing bundle containing such keys.**
+- `AuditChain.emit` consumes a sequence number only after the signer succeeds (a throwing signer used to
+  leave a gap that failed every later bundle) and deep-copies the payload, so mutating the caller's object
+  after emit no longer changes the record.
+- `ActionLedger` emits each chain event before changing in-memory state, so a failing chain leaves the action
+  unchanged and retryable.
 
 Changed:
+- **BREAKING (`ActionLedger` now raises where it used to accept):** `update()` raises `ValueError` for a
+  `cost_usd` that is NaN, negative or infinite, or that would make the running total non-finite
+  (`cost_usd=None` is still ignored). Terminal actions (`completed`, `failed`, `blocked`, `rolled_back`)
+  refuse `update`, `await_approval`, `resolve_approval`, `mark_executing` and further end transitions, except
+  a single `roll_back` of a completed or failed action. Before, `complete()` then `fail()` silently flipped
+  the status and NaN poisoned `cost_usd`.
 - `occurred_at` / `built_at` timestamps now use millisecond precision (like JS `toISOString()`), not
   microseconds.
 - Compatibility: v1 bundles still verify (reported as `format: "legacy-v1"` with a warning). New bundles are

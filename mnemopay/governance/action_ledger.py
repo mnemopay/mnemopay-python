@@ -6,6 +6,7 @@ Builds on top of AuditChain to record intent, plans, tools, cost, approvals, and
 
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -78,6 +79,11 @@ class ActionUpdate:
 
 EVENT_PREFIX = "action."
 
+#: Statuses after which an action accepts no further changes (except the one undo below).
+_TERMINAL = frozenset({"completed", "failed", "blocked", "rolled_back"})
+#: Terminal statuses that may still be rolled back once (undoing a finished action).
+_ROLLBACKABLE = frozenset({"completed", "failed"})
+
 
 class ActionLedger:
     """Typed action ledger wrapping an AuditChain to trace the entire lifecycle of agent actions."""
@@ -114,7 +120,12 @@ class ActionLedger:
         return rec
 
     def update(self, action_id: str, patch: ActionUpdate) -> AgentActionRecord:
-        rec = self._require(action_id)
+        rec = self._require_open(action_id, "update")
+        if patch.cost_usd is not None:
+            # NaN/negative/inf used to poison cost_usd permanently (nan + x = nan).
+            c = patch.cost_usd
+            if isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0:
+                raise ValueError(f"action-ledger: cost_usd must be a finite number >= 0 (got {c!r})")
         if patch.tools_used:
             rec.tools_used = _dedupe(rec.tools_used + patch.tools_used)
         if patch.memories_used:
@@ -150,7 +161,7 @@ class ActionLedger:
         return rec
 
     def await_approval(self, action_id: str, approval_id: str) -> AgentActionRecord:
-        rec = self._require(action_id)
+        rec = self._require_open(action_id, "await_approval")
         rec.status = "awaiting_approval"
         rec.approvals.append(ActionApproval(approval_id=approval_id, status="pending"))
         self.chain.emit(
@@ -186,7 +197,7 @@ class ActionLedger:
         return rec
 
     def mark_executing(self, action_id: str) -> AgentActionRecord:
-        rec = self._require(action_id)
+        rec = self._require_open(action_id, "mark_executing")
         rec.status = "executing"
         self.chain.emit(f"{EVENT_PREFIX}executing", {"action_id": action_id})
         return rec
@@ -211,6 +222,13 @@ class ActionLedger:
         error: Optional[str] = None,
     ) -> AgentActionRecord:
         rec = self._require(action_id)
+        # Terminal-state guard: complete() then fail() used to silently flip the
+        # status. The only way out of a terminal state is a single undo
+        # (completed/failed -> rolled_back).
+        if rec.status in _TERMINAL and not (status == "rolled_back" and rec.status in _ROLLBACKABLE):
+            raise ValueError(
+                f'action-ledger: {action_id} is already in terminal status "{rec.status}"; cannot move to "{status}"'
+            )
         rec.status = status
         if result is not None:
             rec.result = result
@@ -242,6 +260,12 @@ class ActionLedger:
 
     def events(self) -> List[ChainEvent]:
         return self.chain.events()
+
+    def _require_open(self, action_id: str, op: str) -> AgentActionRecord:
+        rec = self._require(action_id)
+        if rec.status in _TERMINAL:
+            raise ValueError(f'action-ledger: {action_id} is in terminal status "{rec.status}"; {op} refused')
+        return rec
 
     def _require(self, action_id: str) -> AgentActionRecord:
         rec = self._actions.get(action_id)

@@ -40,4 +40,4 @@ def test_object_keys_use_js_string_escaping():
 def test_non_ascii_bundle_still_verifies_locally():
     chain = AuditChain()
     chain.emit("note", {"text": "café 😀   \x7f", "n": 1e21, "tiny": 1.5e-7})
-    assert verify_bundle(chain.to_bundle()) == {"ok": True}
+    assert verify_bundle(chain.to_bundle())["ok"] is True

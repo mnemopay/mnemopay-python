@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mnemopay"
-version = "1.3.3"
+version = "1.4.0"
 description = "Governance and audit for AI agents: policy engine, risk taxonomy, action ledger and a tamper-evident audit chain that verifies across runtimes, plus governed memory and payment rails. Python mirror of @mnemopay/sdk."
 readme = "README.md"
 license = "Apache-2.0"

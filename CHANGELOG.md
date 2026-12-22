@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2026-12-22)
 
 Security:
 - `verify_bundle` can now require signatures, and says what an `ok: True` does and does not prove (same fix as `@mnemopay/sdk`):
